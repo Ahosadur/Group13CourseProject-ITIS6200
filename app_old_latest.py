@@ -50,6 +50,18 @@ password_hasher = PasswordHasher(
     type=Type.ID,
 )
 
+# Inactive-account migration policy
+# Accounts still using MD5 after this deadline must reset their passwords.
+migration_deadline = datetime(
+    2026, 12, 24, 0, 0, 0, tzinfo=timezone.utc
+    #2026, 11, 25, 0, 0, 0, tzinfo=timezone.utc
+)
+
+minimum_new_password_length = 12
+
+
+def migration_deadline_passed():
+    return datetime.now(timezone.utc) >= migration_deadline
 
 # Authentication protection policy (tunable for the demonstration).
 # Account: 8 failures in 10 minutes; IP: 20 failures in 5 minutes.
@@ -487,29 +499,68 @@ def migrate_md5_account(user, password):
     return None
 
 
+# def authenticate_user(username, password):
+#     user = get_user_by_username(username)
+#     if user is None:
+#         return False, False
+
+#     if user["hash_scheme"] == "md5":
+#         if not verify_legacy_md5(password, user["password_hash"]):
+#             return False, False
+
+#         record_migration_event(
+#             user["user_id"], user["username"], "legacy_md5_verified",
+#             "The submitted password matched the legacy MD5 verifier."
+#         )
+#         result = migrate_md5_account(user, password)
+#         if result is None:
+#             return False, False
+#         return True, result
+
+#     if user["hash_scheme"] == "argon2id":
+#         return verify_argon2id(password, user["password_hash"]), False
+
+#     # Unknown schemes fail closed.
+#     return False, False
+
+
 def authenticate_user(username, password):
     user = get_user_by_username(username)
+
     if user is None:
-        return False, False
+        return False, False, False
 
     if user["hash_scheme"] == "md5":
         if not verify_legacy_md5(password, user["password_hash"]):
-            return False, False
+            return False, False, False
 
         record_migration_event(
             user["user_id"], user["username"], "legacy_md5_verified",
             "The submitted password matched the legacy MD5 verifier."
         )
+
+        # After the deadline, require a password reset instead
+        # of automatically migrating the old password.
+        if migration_deadline_passed():
+            record_migration_event(
+                user["user_id"], user["username"],
+                "forced_password_reset_required",
+                "Legacy MD5 account authenticated after the migration deadline."
+            )
+            return True, False, True
+
         result = migrate_md5_account(user, password)
+
         if result is None:
-            return False, False
-        return True, result
+            return False, False, False
+
+        return True, result, False
 
     if user["hash_scheme"] == "argon2id":
-        return verify_argon2id(password, user["password_hash"]), False
+        return verify_argon2id(password, user["password_hash"]), False, False
 
     # Unknown schemes fail closed.
-    return False, False
+    return False, False, False
 
 
 # ============================================================
@@ -611,6 +662,61 @@ button{width:100%;margin-top:22px}.admin-link{margin-top:12px;background:#1a2a40
 """
 
 
+RESET_PAGE = """
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Required Password Reset</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:#0b1220;color:#edf3fc;
+font:15px/1.55 Segoe UI,Arial,sans-serif;display:grid;place-items:center;padding:24px}
+.panel{width:min(460px,100%);background:#111c2e;border:1px solid #26364f;
+border-radius:18px;padding:36px;box-shadow:0 20px 60px #0006}
+h1{font-size:27px;margin:0 0 10px}
+p{color:#9aabc2}
+.notice{padding:12px;background:#351e29;border:1px solid #76434a;
+border-radius:9px;color:#ffd9dd;margin:14px 0}
+label{display:block;margin:18px 0 7px;color:#c7d4e6;font-weight:650}
+input{width:100%;padding:13px;border-radius:9px;border:1px solid #344762;
+background:#0c1626;color:white;font-size:15px}
+button{width:100%;margin-top:22px;padding:14px;border:0;border-radius:9px;
+background:#347ed7;color:white;font-weight:750;font-size:15px;cursor:pointer}
+.small{font-size:12px;color:#879bb5;margin-top:18px}
+</style>
+</head>
+<body>
+<main class="panel">
+<h1>Password reset required</h1>
+<p>Your account still uses the legacy MD5 password system. The migration deadline has passed. Choose a new password to secure your account with Argon2id.</p>
+
+{% for message in get_flashed_messages() %}
+<div class="notice">{{ message }}</div>
+{% endfor %}
+
+<form method="post" action="{{ url_for('password_reset') }}">
+<input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+
+<label for="new_password">New password</label>
+<input id="new_password" type="password" name="new_password"
+autocomplete="new-password" minlength="12" required>
+
+<label for="confirm_password">Confirm new password</label>
+<input id="confirm_password" type="password" name="confirm_password"
+autocomplete="new-password" minlength="12" required>
+
+<button type="submit">Reset password securely</button>
+</form>
+
+<p class="small">Your new password must contain at least 12 characters.</p>
+</main>
+</body>
+</html>
+"""
+
+
 USER_PAGE = """
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Account security status</title><style>
@@ -691,6 +797,16 @@ th{color:#91a5bf;font-size:10px;text-transform:uppercase;letter-spacing:.08em;fo
 .event{font-weight:750;color:#9cc6ff}.empty{padding:22px;color:var(--muted);text-align:center}
 .footer{color:#7388a4;font-size:11px;text-align:center;padding:25px}
 .statusline{font-size:11px;color:var(--muted)}.error{color:#ff9ba4}
+
+.event-tabs{display:flex;gap:9px;border-bottom:1px solid var(--line);margin:4px 0 12px;padding-bottom:10px;flex-wrap:wrap}
+.event-tab{display:inline-flex;align-items:center;gap:9px;background:#0c1727;border:1px solid #354a66;color:#b9cbe0;padding:10px 15px;border-radius:9px;font-weight:750;cursor:pointer}
+.event-tab:hover{border-color:#70adff;color:#edf3fc}
+.event-tab.active{background:#1b3859;border-color:#5799e8;color:#fff;box-shadow:inset 0 0 0 1px #5799e833}
+.tab-count{display:inline-grid;place-items:center;min-width:23px;height:21px;padding:0 6px;border-radius:99px;background:#263b56;color:#cfe3ff;font-size:10px}
+.event-tab-caption{font-size:11px;color:var(--muted);margin:0 0 8px}
+.event-kind{display:inline-flex;padding:4px 8px;border-radius:7px;background:#1b3452;color:#a9d0ff;font-weight:800;font-size:11px}
+.event-kind.automated{background:#3a2d1b;color:#ffd28a}
+.event-outcome{font-weight:800}.event-outcome.pass,.event-outcome.success{color:var(--green)}.event-outcome.fail,.event-outcome.blocked,.event-outcome.rejected{color:#ff9ba4}
 @media(max-width:900px){.cards{grid-template-columns:repeat(2,1fr)}.layout{grid-template-columns:1fr}}
 @media(max-width:560px){.heading{display:block}.live{margin-top:14px}.cards{grid-template-columns:1fr 1fr}.card{padding:14px}.card-value{font-size:25px}.topbar{padding:0 14px}.top-actions a{font-size:11px;padding:8px}}
 </style></head>
@@ -761,8 +877,19 @@ th{color:#91a5bf;font-size:10px;text-transform:uppercase;letter-spacing:.08em;fo
 .demo-result strong{display:block;margin-bottom:4px}.demo-result small{color:#91a5bf}
 </style>
 
-<section class="panel"><div class="panel-head"><h2>Authentication security events</h2><span class="hint">Failed logins · throttling · capacity protection</span></div>
-<div class="table-wrap"><table><thead><tr><th>Time (Eastern)</th><th>Source</th><th>Account</th><th>Event</th><th>Details</th></tr></thead><tbody id="security-events-body"><tr><td colspan="5" class="empty">Loading security events…</td></tr></tbody></table></div>
+<section class="panel" id="security-events-panel">
+  <div class="panel-head"><h2>Authentication security events</h2><span class="hint">Manual activity and automated security checks</span></div>
+  <div class="event-tabs" role="tablist" aria-label="Security event source">
+    <button class="event-tab active" id="manual-tab" type="button" role="tab" aria-selected="true" aria-controls="manual-events-panel" data-source="manual">
+      Manual tests <span class="tab-count" id="manual-count">—</span>
+    </button>
+    <button class="event-tab" id="automated-tab" type="button" role="tab" aria-selected="false" aria-controls="automated-events-panel" data-source="automated">
+      Automated tests <span class="tab-count" id="automated-count">—</span>
+    </button>
+  </div>
+  <div class="event-tab-caption" id="event-tab-caption">Real browser and DevTools requests handled by Flask.</div>
+  <div class="table-wrap"><table><thead><tr><th>Time (Eastern)</th><th>Account</th><th>Test / Event</th><th>Result and details</th></tr></thead>
+    <tbody id="security-events-body"><tr><td colspan="4" class="empty">Loading security events…</td></tr></tbody></table></div>
 </section>
 <div class="footer">Sensitive credentials and password hashes are never displayed. Local academic demonstration build — not production deployment.</div>
 </main>
@@ -882,36 +1009,67 @@ async function refreshEvents() {
     byId("events-body").innerHTML = '<tr><td colspan="4" class="empty">Unable to load events. Retrying…</td></tr>';
   }
 }
+let activeSecuritySource = "manual";
+const eventTabDescriptions = {
+  manual: "Real browser and DevTools requests handled by Flask. No dashboard-generated test data.",
+  automated: "Isolated Security Demonstration Lab results. These are automated checks, not real user requests."
+};
+function setSecurityTab(source) {
+  activeSecuritySource = source;
+  document.querySelectorAll(".event-tab").forEach(tab => {
+    const selected = tab.dataset.source === source;
+    tab.classList.toggle("active", selected);
+    tab.setAttribute("aria-selected", selected ? "true" : "false");
+  });
+  byId("event-tab-caption").textContent = eventTabDescriptions[source];
+  refreshSecurityEvents();
+}
+document.querySelectorAll(".event-tab").forEach(tab => {
+  tab.addEventListener("click", () => setSecurityTab(tab.dataset.source));
+});
 async function refreshSecurityEvents() {
   try {
-    const response = await fetch("{{ url_for('admin_api_security_events') }}", {cache:"no-store"});
+    const response = await fetch("{{ url_for('admin_api_security_events') }}?source=" + encodeURIComponent(activeSecuritySource), {cache:"no-store"});
     if (!response.ok) throw new Error("HTTP " + response.status);
     const data = await response.json();
+    byId("manual-count").textContent = data.counts?.manual ?? "—";
+    byId("automated-count").textContent = data.counts?.automated ?? "—";
     const body = byId("security-events-body");
     body.replaceChildren();
     if (!data.events.length) {
-      body.innerHTML = '<tr><td colspan="5" class="empty">No security events recorded yet.</td></tr>'; 
-      return;
+      const row = document.createElement("tr");
+      const cell = document.createElement("td");
+      cell.colSpan = 4; cell.className = "empty";
+      cell.textContent = activeSecuritySource === "manual" ? "No manual browser or DevTools events recorded yet." : "No automated test events recorded yet.";
+      row.appendChild(cell); body.appendChild(row); return;
     }
     for (const event of data.events) {
       const row = document.createElement("tr");
-      for (const value of [
-        formatEasternTime(event.created_at),
-        event.source || "REAL REQUEST",
-        event.username,
-        event.event_type,
-        event.details
-      ]) {
+      const values = [formatEasternTime(event.created_at), event.username, event.event_type, event.details];
+      values.forEach((value, index) => {
         const cell = document.createElement("td");
-        cell.textContent = safeText(value);
-        if (value === event.event_type) cell.className = "event";
-        if (value === "AUTOMATED TEST") cell.className = "event";
+        if (index === 2) {
+          const label = document.createElement("span");
+          label.className = "event-kind" + (activeSecuritySource === "automated" ? " automated" : "");
+          label.textContent = safeText(value);
+          cell.appendChild(label);
+        } else if (index === 3) {
+          cell.textContent = safeText(value);
+          if (event.outcome) {
+            const result = document.createElement("span");
+            result.className = "event-outcome " + String(event.outcome).toLowerCase();
+            result.textContent = "  ·  " + String(event.outcome).toUpperCase();
+            cell.appendChild(result);
+          }
+        } else {
+          cell.textContent = safeText(value);
+        }
         row.appendChild(cell);
-      }
+      });
       body.appendChild(row);
     }
   } catch (error) {
-    byId("security-events-body").innerHTML = '<tr><td colspan="5" class="empty">Unable to load security events. Retrying…</td></tr>';
+    byId("security-events-body").innerHTML = '<tr><td colspan="4" class="empty">Unable to load security events. Retrying…</td></tr>';
   }
 }
 
@@ -997,7 +1155,8 @@ def login():
         return response
 
     try:
-        authenticated, migrated = authenticate_user(username, password)
+        #authenticated, migrated = authenticate_user(username, password)
+        authenticated, migrated, reset_required = authenticate_user(username, password)
     except RuntimeError as exc:
         if str(exc) == "argon2_capacity":
             record_security_event(
@@ -1048,6 +1207,12 @@ def login():
 
     session.clear()
     session.permanent = True
+
+    if reset_required:
+        session["password_reset_user_id"] = user["user_id"]
+        session["password_reset_username"] = user["username"]
+        return redirect(url_for("password_reset"))
+
     session["user_id"] = user["user_id"]
     session["username"] = user["username"]
     session["login_migrated"] = bool(migrated)
@@ -1072,6 +1237,101 @@ def dashboard():
     return render_template_string(
         USER_PAGE, user=user, migrated=migrated, message=message
     )
+
+
+
+@app.route("/reset-password", methods=["GET", "POST"])
+def password_reset():
+    # Only users who authenticated with an expired MD5 account may reset here.
+    user_id = session.get("password_reset_user_id")
+    username = session.get("password_reset_username")
+
+    if not user_id or not username:
+        return redirect(url_for("index"))
+
+    user = get_user_by_username(username)
+
+    # Refuse stale reset sessions or accounts that are no longer MD5.
+    if not user or user["user_id"] != user_id or user["hash_scheme"] != "md5":
+        session.clear()
+        flash("Please sign in again to continue.")
+        return redirect(url_for("index"))
+
+    if request.method == "GET":
+        return render_template_string(RESET_PAGE)
+
+    validate_csrf()
+
+    new_password = request.form.get("new_password", "")
+    confirm_password = request.form.get("confirm_password", "")
+
+    if len(new_password) < minimum_new_password_length:
+        flash("Your new password must contain at least 12 characters.")
+        return render_template_string(RESET_PAGE), 400
+
+    if new_password != confirm_password:
+        flash("The passwords do not match.")
+        return render_template_string(RESET_PAGE), 400
+
+    if not acquire_argon2_slot():
+        flash("Password security service is busy. Please try again.")
+        return render_template_string(RESET_PAGE), 503
+
+    try:
+        new_hash = password_hasher.hash(new_password)
+    finally:
+        release_argon2_slot()
+
+    migrated_at = utc_now()
+    connection = get_database_connection()
+
+    try:
+        cursor = connection.execute("""
+            UPDATE users
+               SET password_hash = ?,
+                   hash_scheme = 'argon2id',
+                   migration_status = 'migrated',
+                   migrated_at = ?
+             WHERE user_id = ?
+               AND hash_scheme = 'md5'
+        """, (new_hash, migrated_at, user_id))
+
+        if cursor.rowcount != 1:
+            connection.rollback()
+            session.clear()
+            flash("The account changed. Please sign in again.")
+            return redirect(url_for("index"))
+
+        insert_migration_event(
+            connection, user_id, username,
+            "argon2id_hash_generated",
+            "A new Argon2id hash was generated during the required password reset."
+        )
+        insert_migration_event(
+            connection, user_id, username,
+            "legacy_hash_replaced",
+            "The stored MD5 verifier was replaced; it was not retained."
+        )
+        insert_migration_event(
+            connection, user_id, username,
+            "forced_password_reset_completed",
+            "The account completed the required password reset after the migration deadline."
+        )
+        insert_migration_event(
+            connection, user_id, username,
+            "migration_completed",
+            "The account now uses direct Argon2id authentication."
+        )
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+    session.clear()
+    flash("Password reset complete. Please sign in with your new password.")
+    return redirect(url_for("index"))
 
 
 @app.route("/logout", methods=["POST"])
@@ -1159,64 +1419,125 @@ def admin_api_events():
 @app.route("/admin/api/security-events", methods=["GET"])
 def admin_api_security_events():
     require_admin()
+    requested_source = request.args.get("source", "manual").strip().lower()
+    if requested_source not in ("manual", "automated"):
+        return jsonify({"error": "source must be manual or automated"}), 400
+
     connection = get_database_connection()
     try:
-        # Preserve the existing security audit history.
         security_rows = connection.execute("""
             SELECT username, event_type, details, created_at
               FROM security_events
-             ORDER BY event_id DESC
-             LIMIT 50
+              ORDER BY event_id DESC
         """).fetchall()
-        # Add successful/incomplete live requests, which are intentionally
-        # recorded only in live_security_events and not in security_events.
         live_rows = connection.execute("""
-            SELECT username, event_type, detail AS details, created_at
+            SELECT username, event_type, detail AS details, outcome, created_at
               FROM live_security_events
-             WHERE event_type IN ('login_success', 'login_incomplete')
-             ORDER BY event_id DESC
-             LIMIT 50
+             ORDER BY event_id DESC 
         """).fetchall()
         demo_rows = connection.execute("""
             SELECT username, scenario, stage, source_ip, attempt_no,
                    attempts_total, outcome, detail, created_at
               FROM demo_events
-             ORDER BY event_id DESC
-             LIMIT 100
+             ORDER BY event_id DESC 
         """).fetchall()
     finally:
         connection.close()
 
-    events = []
-    seen = set()
+    manual_events = []
+    automated_events = []
+    seen_manual = set()
+    seen_auto = set()
+
+    # Existing security_events are genuine route-level events except for the
+    # older test-client CSRF entries, which have unmistakable demo identifiers.
     for row in security_rows:
         item = dict(row)
-        # Older test-client CSRF records used these unmistakable demo labels.
-        is_old_demo_csrf = (item["username"] == "demo-csrf-user" or "DEMO-CSRF-IP" in item["details"])
-        item["source"] = "AUTOMATED TEST" if is_old_demo_csrf else "REAL REQUEST"
-        key = (item["username"], item["event_type"], item["created_at"], item["source"])
-        if key not in seen:
-            events.append(item); seen.add(key)
+        old_demo_csrf = (item["username"] == "demo-csrf-user" or "DEMO-CSRF-IP" in item["details"])
+        if old_demo_csrf:
+            item["event_type"] = "CSRF PROTECTION · Automated test"
+            item["details"] = "Test-client POST without a CSRF token was rejected with HTTP 400."
+            item["outcome"] = "PASS"
+            key = (item["username"], item["event_type"], item["created_at"])
+            if key not in seen_auto:
+                automated_events.append(item); seen_auto.add(key)
+        else:
+            item["event_type"] = _manual_event_label(item["event_type"])
+            item["outcome"] = _event_outcome(item["event_type"], item["details"])
+            key = (item["username"], item["event_type"], item["created_at"])
+            if key not in seen_manual:
+                manual_events.append(item); seen_manual.add(key)
 
     for row in live_rows:
-        item = dict(row); item["source"] = "REAL REQUEST"
-        key = (item["username"], item["event_type"], item["created_at"], item["source"])
-        if key not in seen:
-            events.append(item); seen.add(key)
+        item = dict(row)
+        item["event_type"] = _manual_event_label(item["event_type"])
+        key = (item["username"], item["event_type"], item["created_at"])
+        if key not in seen_manual:
+            manual_events.append(item); seen_manual.add(key)
 
+    scenario_labels = {
+        "progressive": "PROGRESSIVE DELAY",
+        "account": "ACCOUNT THROTTLING",
+        "ip": "IP THROTTLING",
+        "csrf": "CSRF PROTECTION",
+        "argon": "ARGON2 CAPACITY",
+    }
+    stage_labels = {
+        "test_started": "Test started",
+        "synthetic_history_loaded": "Failure history prepared",
+        "protection_evaluated": "Protection decision evaluated",
+        "test_finished": "Test completed",
+        "request_submitted": "Invalid-token request submitted",
+        "slots_occupied": "Concurrency slots occupied",
+        "third_slot_test": "Additional request checked",
+    }
     for row in demo_rows:
         item = dict(row)
-        item["source"] = "AUTOMATED TEST"
-        item["event_type"] = f"{item.pop('scenario')} / {item.pop('stage')}"
-        item["details"] = (f"{item.pop('detail')} Source={item.pop('source_ip')}; "
-                           f"attempt={item.pop('attempt_no')}/{item.pop('attempts_total')}; "
-                           f"outcome={item.pop('outcome')}.")
-        key = (item["username"], item["event_type"], item["created_at"], item["source"])
-        if key not in seen:
-            events.append(item); seen.add(key)
+        scenario = item.pop("scenario")
+        stage = item.pop("stage")
+        source_ip = item.pop("source_ip")
+        attempt_no = item.pop("attempt_no")
+        attempts_total = item.pop("attempts_total")
+        outcome = item.get("outcome", "INFO")
+        detail = item.pop("detail")
+        item["event_type"] = f"{scenario_labels.get(scenario, scenario.upper())} · {stage_labels.get(stage, stage.replace('_', ' ').title())}"
+        item["details"] = detail
+        if scenario in ("progressive", "account", "ip"):
+            item["details"] += f" Source: {source_ip}; attempt: {attempt_no}/{attempts_total}."
+        item["outcome"] = outcome
+        key = (item["username"], item["event_type"], item["created_at"])
+        if key not in seen_auto:
+            automated_events.append(item); seen_auto.add(key)
 
-    events.sort(key=lambda item: item["created_at"], reverse=True)
-    return jsonify({"events": events[:60]})
+    manual_events.sort(key=lambda item: item["created_at"], reverse=True)
+    automated_events.sort(key=lambda item: item["created_at"], reverse=True)
+    selected = manual_events if requested_source == "manual" else automated_events
+    return jsonify({
+        "source": requested_source,
+        "counts": {"manual": len(manual_events), "automated": len(automated_events)},
+        "events": selected[:100],
+    })
+
+
+def _manual_event_label(event_type):
+    labels = {
+        "login_failed": "LOGIN · Invalid credentials",
+        "login_success": "LOGIN · Successful authentication",
+        "login_throttled": "RATE LIMIT · Request blocked",
+        "csrf_rejected": "CSRF PROTECTION · Request rejected",
+        "argon2_capacity_rejected": "ARGON2 CAPACITY · Request deferred",
+        "login_incomplete": "LOGIN · Incomplete submission",
+    }
+    return labels.get(event_type, event_type.replace("_", " ").upper())
+
+
+def _event_outcome(event_type, details):
+    text = (event_type + " " + details).lower()
+    if "success" in text or "migrated" in text:
+        return "SUCCESS"
+    if "throttled" in text or "blocked" in text or "rejected" in text or "invalid" in text:
+        return "BLOCKED"
+    return "RECORDED"
 
 
 @app.route("/admin/api/account", methods=["GET"])
