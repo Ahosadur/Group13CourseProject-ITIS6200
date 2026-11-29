@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
-
+from hashcat_demo import password_hash_demo as hashcat_demo
 from flask import (
     Flask, abort, flash, jsonify, redirect, render_template_string,
     request, session, url_for
@@ -53,7 +53,7 @@ password_hasher = PasswordHasher(
 # Inactive-account migration policy
 # Accounts still using MD5 after this deadline must reset their passwords.
 migration_deadline = datetime(
-    2026, 12, 24, 0, 0, 0, tzinfo=timezone.utc
+    2026, 12, 28, 0, 0, 0, tzinfo=timezone.utc
     #2026, 11, 25, 0, 0, 0, tzinfo=timezone.utc
 )
 
@@ -809,6 +809,85 @@ th{color:#91a5bf;font-size:10px;text-transform:uppercase;letter-spacing:.08em;fo
 .event-outcome{font-weight:800}.event-outcome.pass,.event-outcome.success{color:var(--green)}.event-outcome.fail,.event-outcome.blocked,.event-outcome.rejected{color:#ff9ba4}
 @media(max-width:900px){.cards{grid-template-columns:repeat(2,1fr)}.layout{grid-template-columns:1fr}}
 @media(max-width:560px){.heading{display:block}.live{margin-top:14px}.cards{grid-template-columns:1fr 1fr}.card{padding:14px}.card-value{font-size:25px}.topbar{padding:0 14px}.top-actions a{font-size:11px;padding:8px}}
+/* Prominent offline attack results */
+.attack-final-results {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 18px;
+    margin-top: 20px;
+}
+
+.attack-result-card {
+    border: 1px solid #38516f;
+    border-radius: 14px;
+    padding: 22px;
+    background: #0d1b2e;
+}
+
+.attack-result-card h3 {
+    margin: 0 0 18px;
+    font-size: 21px;
+}
+
+.attack-result-main {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    margin-bottom: 18px;
+}
+
+.attack-result-number {
+    font-size: 46px;
+    font-weight: 800;
+    line-height: 1.1;
+}
+
+.attack-result-percent {
+    font-size: 21px;
+    color: #9bbce5;
+}
+
+.attack-result-status {
+    display: inline-block;
+    border-radius: 20px;
+    padding: 6px 12px;
+    margin-bottom: 18px;
+    background: #243c58;
+    font-weight: 700;
+    font-size: 13px;
+}
+
+.attack-result-stats {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.attack-result-stat {
+    padding: 12px;
+    border-radius: 9px;
+    background: #172941;
+    min-width: 0;
+}
+
+.attack-result-stat small {
+    display: block;
+    color: #9bbce5;
+    margin-bottom: 6px;
+    font-size: 12px;
+}
+
+.attack-result-stat strong {
+    display: block;
+    font-size: 15px;
+    overflow-wrap: anywhere;
+}
+
+.attack-result-note {
+    margin-top: 16px;
+    color: #9bbce5;
+    font-size: 13px;
+}
 </style></head>
 <body>
 <header class="topbar"><div class="brand"><span class="mark">⌑</span> MIGRATION OPERATIONS CENTER</div>
@@ -877,6 +956,53 @@ th{color:#91a5bf;font-size:10px;text-transform:uppercase;letter-spacing:.08em;fo
 .demo-result strong{display:block;margin-bottom:4px}.demo-result small{color:#91a5bf}
 </style>
 
+<section class="panel" id="offline-attack-demo">
+  <div class="panel-head">
+    <h2>Offline Dictionary Attack Demo</h2>
+    <span class="badge neutral">Hashcat · Admin-only</span>
+  </div>
+
+  <p class="hint">
+    Compare offline dictionary attacks against MD5 and Argon2id using
+    the same 200-account sample and candidate wordlist.
+    This experiment does not modify the application's users.db.
+  </p>
+
+  <button class="demo-button" id="show-attack-demo" type="button">
+    Show this attack demo
+  </button>
+
+  <div id="attack-demo-content" style="display:none;margin-top:16px">
+
+    <div class="demo-grid">
+      <button class="demo-button" id="attack-generate" type="button">
+        Generate fresh sample
+      </button>
+      <button class="demo-button" id="attack-md5" type="button" disabled>
+        1 · Run MD5 attack
+      </button>
+      <button class="demo-button" id="attack-argon" type="button" disabled>
+        2 · Run Argon2id attack
+      </button>
+      <button class="demo-button" id="attack-comparison" type="button" disabled>
+        3 · Show comparison
+      </button>
+      <button class="demo-button" id="attack-examples" type="button" disabled>
+        4 · Show recovered passwords
+      </button>
+      <button class="demo-button" id="attack-exit" type="button">
+        5 · Exit demo
+      </button>
+    </div>
+
+    <div id="attack-demo-status" class="statusline" aria-live="polite">
+      Select Generate fresh sample to begin.
+    </div>
+    <div id="attack-final-results" class="attack-final-results"></div>
+
+    <div id="attack-demo-results" class="demo-results"></div>
+  </div>
+</section>
 <section class="panel" id="security-events-panel">
   <div class="panel-head"><h2>Authentication security events</h2><span class="hint">Manual activity and automated security checks</span></div>
   <div class="event-tabs" role="tablist" aria-label="Security event source">
@@ -897,7 +1023,7 @@ th{color:#91a5bf;font-size:10px;text-transform:uppercase;letter-spacing:.08em;fo
 const DEMO_CSRF = {{ csrf_token()|tojson }};
 const byId = (id) => document.getElementById(id);
 async function runDemo(testName) {
-    const buttons = [...document.querySelectorAll(".demo-button")];
+    const buttons = [...document.querySelectorAll(".demo-button[data-test]")];
     buttons.forEach(button => button.disabled = true);
     byId("demo-status").textContent = "Running " + testName + " test…";
     try {
@@ -931,10 +1057,318 @@ async function runDemo(testName) {
         buttons.forEach(button => button.disabled = false);
     }
 }
-document.querySelectorAll(".demo-button").forEach(button => {
+document.querySelectorAll(".demo-button[data-test]").forEach(button => {
     button.addEventListener("click", () => runDemo(button.dataset.test));
 });
+// ============================================================
+// Offline dictionary attack demo
+// ============================================================
 
+let attackSampleReady = false;
+let attackPolling = null;
+
+const attackButtons = [
+    "attack-md5",
+    "attack-argon",
+    "attack-comparison",
+    "attack-examples"
+];
+
+function setAttackButtons(enabled) {
+    attackButtons.forEach(id => {
+        byId(id).disabled = !enabled;
+    });
+}
+
+function attackResult(title, detail) {
+    const item = document.createElement("div");
+    item.className = "demo-result";
+
+    const heading = document.createElement("strong");
+    heading.textContent = title;
+
+    const description = document.createElement("div");
+    description.textContent = detail;
+
+    item.append(heading, description);
+    byId("attack-demo-results").prepend(item);
+}
+
+byId("show-attack-demo").addEventListener("click", () => {
+    byId("attack-demo-content").style.display = "block";
+    byId("show-attack-demo").style.display = "none";
+});
+
+byId("attack-generate").addEventListener("click", async () => {
+    const button = byId("attack-generate");
+    button.disabled = true;
+
+    byId("attack-demo-status").textContent =
+        "Generating a fresh 200-account experiment...";
+
+    try {
+        const response = await fetch(
+            "{{ url_for('admin_api_attack_demo_generate') }}",
+            {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/x-www-form-urlencoded"
+                },
+                credentials: "same-origin",
+                body: new URLSearchParams({_csrf: DEMO_CSRF})
+            }
+        );
+
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Generation failed.");
+
+        attackSampleReady = true;
+        lastAttackResultsSignature = "";
+        byId("attack-final-results").replaceChildren();
+        byId("attack-demo-results").replaceChildren();
+        setAttackButtons(true);
+
+        attackResult(
+            "Fresh sample generated",
+            `${data.sample.accounts} accounts: ${data.sample.common} common, ` +
+            `${data.sample.weak_variations} weak variations, ` +
+            `${data.sample.strong} strong. Wordlist: ` +
+            `${data.sample.wordlist_candidates.toLocaleString()} candidates.`
+        );
+
+        byId("attack-demo-status").textContent =
+            "Sample ready. Select an option from 1 to 4.";
+
+    } catch (error) {
+        attackSampleReady = false;
+        setAttackButtons(false);
+        byId("attack-demo-status").textContent = error.message;
+
+    } finally {
+        button.disabled = false;
+    }
+});
+
+async function startAttack(label) {
+    if (!attackSampleReady) return;
+
+    byId("attack-demo-status").textContent =
+        `Starting ${label} attack...`;
+
+    try {
+        const response = await fetch(
+            "{{ url_for('admin_api_attack_demo_attack') }}",
+            {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/x-www-form-urlencoded"
+                },
+                credentials: "same-origin",
+                body: new URLSearchParams({
+                    _csrf: DEMO_CSRF,
+                    attack: label
+                })
+            }
+        );
+
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Attack failed.");
+
+        byId("attack-demo-status").textContent = data.message;
+
+        if (attackPolling) clearInterval(attackPolling);
+        attackPolling = setInterval(refreshAttackState, 1000);
+        refreshAttackState();
+    } catch (error) {
+        byId("attack-demo-status").textContent = error.message;
+    }
+}
+
+byId("attack-md5").addEventListener("click", () => startAttack("MD5"));
+byId("attack-argon").addEventListener("click", () => startAttack("Argon2id"));
+
+let lastAttackResultsSignature = "";
+
+function renderAttackFinalResults(results) {
+    const container = byId("attack-final-results");
+    const signature = JSON.stringify(results || {});
+
+    if (signature === lastAttackResultsSignature) return;
+    lastAttackResultsSignature = signature;
+
+    container.replaceChildren();
+
+    for (const label of ["MD5", "Argon2id"]) {
+        const result = results?.[label];
+        if (!result) continue;
+
+        const card = document.createElement("div");
+        card.className = "attack-result-card";
+
+        const heading = document.createElement("h3");
+        heading.textContent = label + " Attack Results";
+
+        const main = document.createElement("div");
+        main.className = "attack-result-main";
+
+        const number = document.createElement("span");
+        number.className = "attack-result-number";
+        number.textContent = `${result.recovered}/200`;
+
+        const percentage = document.createElement("span");
+        percentage.className = "attack-result-percent";
+        percentage.textContent = `${result.percentage}%`;
+
+        main.append(number, percentage);
+
+        const status = document.createElement("div");
+        status.className = "attack-result-status";
+        status.textContent = result.status || "Finished";
+
+        const stats = document.createElement("div");
+        stats.className = "attack-result-stats";
+
+        const statItems = [
+            ["Time taken", `${result.elapsed}s`],
+            ["Candidates processed", result.progress || "Not available"],
+            ["Attack speed", result.speed || "Not available"],
+            ["Recovered accounts", `${result.recovered} of 200`]
+        ];
+
+        for (const [labelText, valueText] of statItems) {
+            const item = document.createElement("div");
+            item.className = "attack-result-stat";
+
+            const small = document.createElement("small");
+            small.textContent = labelText;
+
+            const strong = document.createElement("strong");
+            strong.textContent = String(valueText);
+
+            item.append(small, strong);
+            stats.appendChild(item);
+        }
+
+        const note = document.createElement("div");
+        note.className = "attack-result-note";
+
+        note.textContent = label === "MD5"
+            ? "MD5 completed the available dictionary search."
+            : "Argon2id was limited by the configured attack runtime. Remaining hashes were not proven uncrackable.";
+
+        card.append(heading, main, status, stats, note);
+        container.appendChild(card);
+    }
+}
+
+async function refreshAttackState() {
+    try {
+        const response = await fetch(
+            "{{ url_for('admin_api_attack_demo_state') }}",
+            {cache: "no-store"}
+        );
+
+        if (!response.ok) {
+            throw new Error("Unable to retrieve attack status.");
+        }
+
+        const state = await response.json();
+
+        // Keep the live running indicator.
+        byId("attack-demo-status").textContent =
+            `${state.attack || "Attack"} · ${state.status} · ` +
+            `Recovered: ${state.recovered}/200 · ` +
+            `Progress: ${state.progress} · ` +
+            `Speed: ${state.speed} · ` +
+            `Elapsed: ${state.elapsed}s`;
+
+        if (state.error) {
+            byId("attack-demo-status").textContent +=
+                " · Error: " + state.error;
+        }
+
+        // Show completed results in the large cards.
+        renderAttackFinalResults(state.results);
+
+        if (!state.running && attackPolling) {
+            clearInterval(attackPolling);
+            attackPolling = null;
+            setAttackButtons(true);
+        }
+
+    } catch (error) {
+        byId("attack-demo-status").textContent = error.message;
+    }
+}
+
+byId("attack-comparison").addEventListener("click", async () => {
+    try {
+        const response = await fetch(
+            "{{ url_for('admin_api_attack_demo_comparison') }}",
+            {cache: "no-store"}
+        );
+
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Comparison failed.");
+
+        attackResult(
+            "MD5 results",
+            `${data.MD5.recovered}/200 recovered (${data.MD5.percentage}%)`
+        );
+
+        attackResult(
+            "Argon2id results",
+            `${data.Argon2id.recovered}/200 recovered ` +
+            `(${data.Argon2id.percentage}%)`
+        );
+
+        attackResult(
+            "Experiment details",
+            `${data.hashes_generated} hashes per algorithm; ` +
+            `${data.wordlist_candidates.toLocaleString()} wordlist candidates.`
+        );
+    } catch (error) {
+        byId("attack-demo-status").textContent = error.message;
+    }
+});
+
+byId("attack-examples").addEventListener("click", async () => {
+    try {
+        const response = await fetch(
+            "{{ url_for('admin_api_attack_demo_examples') }}",
+            {cache: "no-store"}
+        );
+
+        const data = await response.json();
+        if (!response.ok) throw new Error("Unable to retrieve examples.");
+
+        for (const label of ["MD5", "Argon2id"]) {
+            const passwords = data[label] || [];
+
+            attackResult(
+                `${label} recovered examples`,
+                passwords.length
+                    ? passwords.join(", ")
+                    : "No recovered passwords available yet."
+            );
+        }
+    } catch (error) {
+        byId("attack-demo-status").textContent = error.message;
+    }
+});
+
+byId("attack-exit").addEventListener("click", () => {
+    if (attackPolling) clearInterval(attackPolling);
+    attackPolling = null;
+
+    byId("attack-demo-content").style.display = "none";
+    byId("show-attack-demo").style.display = "block";
+    byId("attack-demo-results").replaceChildren();
+    byId("attack-demo-status").textContent =
+        "Demo closed. Generate a fresh sample when you reopen it.";
+    attackSampleReady = false;
+    setAttackButtons(false);
+});
 function safeText(value) { return String(value ?? ""); }
 function formatEasternTime(value) {
     if (!value) return "Not migrated";
@@ -1742,6 +2176,64 @@ def admin_api_demo():
     passed_count = sum(1 for result in results if result["passed"])
     summary = f"{passed_count}/{len(results)} demonstration checks passed."
     return jsonify({"results":results, "result":results[0] if results else None, "summary":summary})
+
+
+# ============================================================
+# Offline dictionary attack demonstration APIs
+# ============================================================
+
+@app.route("/admin/api/attack-demo/state", methods=["GET"])
+def admin_api_attack_demo_state():
+    require_admin()
+    return jsonify(hashcat_demo.dashboard_get_state())
+
+
+@app.route("/admin/api/attack-demo/generate", methods=["POST"])
+def admin_api_attack_demo_generate():
+    require_admin()
+    validate_csrf()
+
+    try:
+        sample = hashcat_demo.dashboard_generate()
+        return jsonify({
+            "success": True,
+            "sample": sample,
+            "state": hashcat_demo.dashboard_get_state()
+        })
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.route("/admin/api/attack-demo/attack", methods=["POST"])
+def admin_api_attack_demo_attack():
+    require_admin()
+    validate_csrf()
+
+    label = request.form.get("attack", "")
+
+    if label not in ("MD5", "Argon2id"):
+        return jsonify({"error": "Invalid attack selection."}), 400
+
+    try:
+        hashcat_demo.dashboard_start_attack(label)
+        return jsonify({
+            "success": True,
+            "message": f"{label} attack started."
+        })
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.route("/admin/api/attack-demo/comparison", methods=["GET"])
+def admin_api_attack_demo_comparison():
+    require_admin()
+    return jsonify(hashcat_demo.dashboard_get_comparison())
+
+
+@app.route("/admin/api/attack-demo/examples", methods=["GET"])
+def admin_api_attack_demo_examples():
+    require_admin()
+    return jsonify(hashcat_demo.dashboard_get_examples())
 
 
 # ============================================================
