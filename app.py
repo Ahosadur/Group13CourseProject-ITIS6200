@@ -5,6 +5,8 @@ import secrets
 import sqlite3
 import threading
 import time
+import subprocess
+import sys
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
@@ -1003,6 +1005,90 @@ th{color:#91a5bf;font-size:10px;text-transform:uppercase;letter-spacing:.08em;fo
     <div id="attack-demo-results" class="demo-results"></div>
   </div>
 </section>
+
+<section class="panel" id="password-design-demo">
+  <div class="panel-head">
+    <h2>Password Storage Design Demo</h2>
+    <span class="badge neutral">Admin-only · Standalone script</span>
+  </div>
+
+  <p class="hint">
+    Demonstrates incorrect password-storage designs using the actual
+    project dataset. The database inspection is read-only.
+  </p>
+
+  <button class="demo-button" type="button" data-show-standalone="design">
+    Show password design demo
+  </button>
+
+  <div id="design-demo-content" style="display:none;margin-top:16px">
+    <div class="demo-grid">
+      <button class="demo-button" type="button" data-standalone-demo="design" data-option="1">
+        1 · Salted SHA-256 vs Argon2id
+      </button>
+      <button class="demo-button" type="button" data-standalone-demo="design" data-option="2">
+        2 · Global vs unique salts
+      </button>
+      <button class="demo-button" type="button" data-standalone-demo="design" data-option="3">
+        3 · MD5 retention after migration
+      </button>
+      <button class="demo-button" type="button" data-standalone-demo="design" data-option="4">
+        4 · Run all tests
+      </button>
+    </div>
+
+    <div id="design-demo-status" class="statusline" aria-live="polite">
+      Select an option to begin.
+    </div>
+    <pre id="design-demo-output" style="white-space:pre-wrap;overflow-x:auto;background:#0c1727;border:1px solid #354a66;border-radius:9px;padding:16px;color:#d8e8ff;font:12px/1.6 Consolas,monospace"></pre>
+    <button class="demo-button" type="button" data-hide-standalone="design" style="margin-top:10px">
+      Exit demo
+    </button>
+  </div>
+</section>
+
+<section class="panel" id="lockout-demo">
+  <div class="panel-head">
+    <h2>Account Lockout and DoS Demo</h2>
+    <span class="badge neutral">Admin-only · Standalone script</span>
+  </div>
+
+  <p class="hint">
+    Compares strict account lockout, temporary lockout, and the
+    application's account/IP rate-limiting protections.
+    This demonstration does not modify real account records.
+  </p>
+
+  <button class="demo-button" type="button" data-show-standalone="lockout">
+    Show lockout and DoS demo
+  </button>
+
+  <div id="lockout-demo-content" style="display:none;margin-top:16px">
+    <div class="demo-grid">
+      <button class="demo-button" type="button" data-standalone-demo="lockout" data-option="1">
+        1 · Strict account lockout
+      </button>
+      <button class="demo-button" type="button" data-standalone-demo="lockout" data-option="2">
+        2 · Temporary account lockout
+      </button>
+      <button class="demo-button" type="button" data-standalone-demo="lockout" data-option="3">
+        3 · Account/IP rate limiting
+      </button>
+      <button class="demo-button" type="button" data-standalone-demo="lockout" data-option="4">
+        4 · Run all tests
+      </button>
+    </div>
+
+    <div id="lockout-demo-status" class="statusline" aria-live="polite">
+      Select an option to begin.
+    </div>
+    <pre id="lockout-demo-output" style="white-space:pre-wrap;overflow-x:auto;background:#0c1727;border:1px solid #354a66;border-radius:9px;padding:16px;color:#d8e8ff;font:12px/1.6 Consolas,monospace"></pre>
+    <button class="demo-button" type="button" data-hide-standalone="lockout" style="margin-top:10px">
+      Exit demo
+    </button>
+  </div>
+</section>
+
 <section class="panel" id="security-events-panel">
   <div class="panel-head"><h2>Authentication security events</h2><span class="hint">Manual activity and automated security checks</span></div>
   <div class="event-tabs" role="tablist" aria-label="Security event source">
@@ -1369,6 +1455,91 @@ byId("attack-exit").addEventListener("click", () => {
     attackSampleReady = false;
     setAttackButtons(false);
 });
+
+
+// ============================================================
+// Password design and lockout standalone demonstrations
+// ============================================================
+
+document.querySelectorAll("[data-show-standalone]").forEach(button => {
+    button.addEventListener("click", () => {
+        const name = button.dataset.showStandalone;
+
+        byId(name + "-demo-content").style.display = "block";
+        button.style.display = "none";
+    });
+});
+
+document.querySelectorAll("[data-hide-standalone]").forEach(button => {
+    button.addEventListener("click", () => {
+        const name = button.dataset.hideStandalone;
+
+        byId(name + "-demo-content").style.display = "none";
+
+        document.querySelector(
+            `[data-show-standalone="${name}"]`
+        ).style.display = "block";
+
+        byId(name + "-demo-output").textContent = "";
+        byId(name + "-demo-status").textContent =
+            "Demo closed. Select an option when you reopen it.";
+    });
+});
+
+document.querySelectorAll("[data-standalone-demo]").forEach(button => {
+    button.addEventListener("click", async () => {
+        const name = button.dataset.standaloneDemo;
+        const option = button.dataset.option;
+
+        const status = byId(name + "-demo-status");
+        const output = byId(name + "-demo-output");
+
+        const buttons = [
+            ...document.querySelectorAll(
+                `[data-standalone-demo="${name}"]`
+            )
+        ];
+
+        buttons.forEach(item => item.disabled = true);
+
+        status.textContent = "Running demonstration option " + option + "...";
+        output.textContent = "";
+
+        try {
+            const response = await fetch(
+                "{{ url_for('admin_api_standalone_demo') }}",
+                {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/x-www-form-urlencoded"
+                    },
+                    credentials: "same-origin",
+                    body: new URLSearchParams({
+                        _csrf: DEMO_CSRF,
+                        demo: name,
+                        option: option
+                    })
+                }
+            );
+
+            const data = await response.json();
+
+            if (!response.ok) {
+                throw new Error(data.error || "Demonstration failed.");
+            }
+
+            output.textContent = data.output;
+            status.textContent = "Demonstration completed.";
+
+        } catch (error) {
+            status.textContent = "Error: " + error.message;
+
+        } finally {
+            buttons.forEach(item => item.disabled = false);
+        }
+    });
+});
+
 function safeText(value) { return String(value ?? ""); }
 function formatEasternTime(value) {
     if (!value) return "Not migrated";
@@ -2235,6 +2406,76 @@ def admin_api_attack_demo_examples():
     require_admin()
     return jsonify(hashcat_demo.dashboard_get_examples())
 
+
+
+# ============================================================
+# Password design and lockout demonstration APIs
+# ============================================================
+
+def run_standalone_demo(script_name, option):
+    allowed_scripts = {
+        "design": "password_design_demo.py",
+        "lockout": "password_lockout_demo.py",
+    }
+
+    if script_name not in allowed_scripts:
+        raise ValueError("Invalid demonstration selection.")
+
+    if option not in ("1", "2", "3", "4"):
+        raise ValueError("Invalid demonstration option.")
+
+    script_path = BASE_DIR / allowed_scripts[script_name]
+
+    if not script_path.exists():
+        raise FileNotFoundError(
+            f"Demo script not found: {script_path.name}"
+        )
+
+    result = subprocess.run(
+        [sys.executable, str(script_path)],
+        input=f"{option}\n5\n",
+        capture_output=True,
+        text=True,
+        cwd=BASE_DIR,
+        timeout=120,
+    )
+
+    output = result.stdout
+
+    if result.stderr:
+        output += "\n\nERROR OUTPUT:\n" + result.stderr
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            output or f"Demo exited with code {result.returncode}."
+        )
+
+    return output
+
+
+@app.route("/admin/api/standalone-demo", methods=["POST"])
+def admin_api_standalone_demo():
+    require_admin()
+    validate_csrf()
+
+    script_name = request.form.get("demo", "")
+    option = request.form.get("option", "")
+
+    try:
+        output = run_standalone_demo(script_name, option)
+
+        return jsonify({
+            "success": True,
+            "output": output,
+        })
+
+    except subprocess.TimeoutExpired:
+        return jsonify({
+            "error": "The demonstration exceeded the 120-second limit."
+        }), 408
+
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 400
 
 # ============================================================
 # Local development entry point
